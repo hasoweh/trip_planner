@@ -220,25 +220,11 @@
     return !s.length ? '' : s.length === 1 ? 'To ' + s[0] : s[0] + ' to ' + s[s.length - 1];
   };
 
-  /* ---- reminders: a ready-made list of {date, title, text}, which the phone shows at 9:00 ---- */
-  function reminders(state, today) {
-    const by = {};
-    const add = (d, line) => { if (d >= today) (by[d] = by[d] || []).push(line); };
-    state.trips.forEach(t => {
-      t.todos.filter(x => !x.done && x.due).forEach(x => {
-        const n = x.title + ' (' + t.name + ')';
-        add(addDays(x.due, -3), 'Due in 3 days: ' + n);
-        add(x.due, 'Due today: ' + n);
-        add(addDays(x.due, 1), 'Overdue: ' + n);
-      });
-      const eve = addDays(t.start, -1);
-      const unpacked = t.packing.filter(p => !p.done).length;
-      const open = t.todos.filter(x => !x.done).length;
-      const left = [unpacked && unpacked + ' to pack', open && open + ' to-do' + (open > 1 ? 's' : '') + ' open'].filter(Boolean);
-      add(eve, t.name + ' starts tomorrow' + (left.length ? ': ' + left.join(', ') : ''));
-    });
-    return Object.keys(by).sort().map(date => ({ date, text: by[date].join('\n'),
-      title: by[date].length > 1 ? by[date].length + ' trip reminders' : 'Trip reminder' }));
+  /* Opens Google Calendar with an all-day event on the "book by" date, ready to save */
+  function calendarUrl(todo, trip) {
+    const day = d => d.replace(/-/g, '');
+    return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(todo.title + ' (' + trip.name + ')') +
+      '&dates=' + day(todo.due) + '/' + day(addDays(todo.due, 1)) + (todo.link ? '&details=' + encodeURIComponent(todo.link) : '');
   }
 
   /* Plain-text itinerary for WhatsApp, mail, ... */
@@ -259,5 +245,5 @@
 
   return { COLORS, KINDS, MAX_DAYS, MAX_STOPS, uid, isDate, addDays, diffDays, localToday, range, monthGrid, addMonths,
     parseMoney, safeUrl, newTrip, normalize, dayItems, coversNight, touchesDay, openNights, outside, shiftPlans, budget,
-    sortTodos, searchUrl, routeUrl, isMaps, mapUrl, webUrl, dayRouteUrl, parseShared, routeTitle, reminders, itinerary };
+    sortTodos, searchUrl, routeUrl, isMaps, mapUrl, webUrl, dayRouteUrl, parseShared, routeTitle, calendarUrl, itinerary };
 });

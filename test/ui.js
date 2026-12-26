@@ -1,11 +1,24 @@
 /* Walks through the whole app in a phone-sized browser.
    Usage: node test/ui.js [light|dark] [screenshot folder]   (needs Playwright) */
+const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const { chromium } = require('playwright');
 const theme = process.argv[2] || 'light';
 const shots = process.argv[3];
 
+/* Serves site/ under a sub-path, as GitHub Pages does */
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.woff2': 'font/woff2' };
+const server = http.createServer((q, r) => {
+  const name = new URL(q.url, 'http://x').pathname.replace(/^\/trip_planner\//, '') || 'index.html';
+  fs.readFile(path.join(__dirname, '../site', path.normalize('/' + name)), (e, data) => {
+    r.writeHead(e ? 404 : 200, { 'Content-Type': TYPES[path.extname(name)] || 'text/plain' }); r.end(data);
+  });
+});
+
 (async () => {
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const URL_ = `http://localhost:${server.address().port}/trip_planner/`;
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 384, height: 820 }, hasTouch: true, isMobile: true, colorScheme: theme, locale: 'en-GB' });
   const p = await ctx.newPage();
@@ -14,7 +27,7 @@ const shots = process.argv[3];
   p.on('pageerror', e => errors.push(e.message));
   p.on('console', m => m.type() === 'error' && errors.push(m.text()));
   await p.clock.setFixedTime(new Date('2027-05-20T10:00:00'));
-  await p.goto('file://' + path.resolve(__dirname, '../app/src/main/assets/index.html'));
+  await p.goto(URL_);
 
   const shot = async n => { if (shots) { await p.waitForTimeout(80); await p.screenshot({ path: path.join(shots, theme + '-' + n + '.png') }); } };
   const act = a => p.click(`[data-act="${a}"]`);
@@ -147,6 +160,25 @@ const shots = process.argv[3];
   ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scrolling');
   await act('settings');
   await shot('17-settings');
+  await p.keyboard.press('Escape');
+
+  const at = () => p.evaluate(() => [here.split('/')[1] || '', here.split('/')[3] || '', $('#sheet').open, history.state ? history.state.depth : 0].join());
+  const settle = () => p.waitForTimeout(150);
+  await settle();
+  await p.click('.sign'); await seg(3); await act('edit-trip'); await settle();
+  ok(await at() === 'trip,packing,true,3', 'each step in adds a step back ' + await at());
+  for (const want of ['trip,packing,false,2', 'trip,plan,false,1', ',,false,0']) {
+    await p.goBack(); await settle();
+    ok(await at() === want, 'phone back button: ' + want + ' | ' + await at());
+  }
+
+  await p.evaluate(() => navigator.serviceWorker.ready);
+  await ctx.setOffline(true);
+  server.closeAllConnections(); await new Promise(r => server.close(r));
+  await p.goto(URL_ + '?title=&text=' + encodeURIComponent('Voss\nhttps://maps.app.goo.gl/xyz'));
+  ok(await p.isVisible('#sheet[open]') && (await p.textContent('#sheet')).includes('Voss'), 'share sheet opens the app, offline');
+  ok(!(await p.evaluate(() => location.search)), 'a shared link is taken only once');
+  ok((await state()).trips.length === 1, 'trips are there offline');
   ok(!errors.length, 'no script errors ' + errors.join('; '));
   await browser.close();
   process.exit(failed ? 1 : 0);

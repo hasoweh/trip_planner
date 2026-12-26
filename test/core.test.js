@@ -1,6 +1,6 @@
 const test = require('node:test');
 const eq = require('node:assert').deepStrictEqual;
-const C = require('../app/src/main/assets/core.js');
+const C = require('../site/core.js');
 const trip = p => C.newTrip({ name: 'Alps', start: '2027-06-01', end: '2027-06-05', ...p });
 const todo = p => ({ id: C.uid(), kind: 'other', title: 'x', from: '', to: '', due: '', done: false, cost: null, ...p });
 
@@ -66,10 +66,9 @@ test('budget', () => {
   const b = C.budget(trip({ todos: [todo({ kind: 'stay', cost: 100, done: true }), todo({ kind: 'ticket', cost: 20 })], items: [{ type: 'route', cost: 30 }] }));
   eq([b.total, b.booked, b.cat.Transport], [150, 100, 30]);
 });
-test('reminders skip past and finished', () => {
-  const s = { trips: [trip({ todos: [todo({ title: 'Hotel', due: '2027-05-10' }), todo({ due: '2027-05-10', done: true })] })] };
-  eq(C.reminders(s, '2027-05-09').map(r => r.date), ['2027-05-10', '2027-05-11', '2027-05-31']);
-  eq(C.reminders(s, '2027-06-01'), []);
+test('calendar link is an all-day event on the due date', () => {
+  eq(C.calendarUrl(todo({ title: 'Hotel & car', due: '2027-05-31' }), trip()),
+    'https://calendar.google.com/calendar/render?action=TEMPLATE&text=Hotel%20%26%20car%20(Alps)&dates=20270531/20270601');
 });
 test('normalize survives junk and round-trips good data', () => {
   eq(C.normalize(null).trips, []);

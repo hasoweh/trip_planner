@@ -1,26 +1,25 @@
 'use strict';
 const C = window.Core;
-const Phone = window.Phone || null; /* the Android shell; absent when opened in a desktop browser */
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 
 /* ---------------- storage ---------------- */
 const lang = navigator.language || 'en';
 const guessCurrency = () => (/-(US|CA|AU|NZ)$/.test(lang) ? '$' : /-GB$/.test(lang) ? '£' : '€');
+/* All GitHub Pages sites of one account share this storage, hence the specific name */
+const KEY = 'trip-planner';
 function load() {
-  const text = Phone ? Phone.load() : localStorage.getItem('trips');
+  const text = localStorage.getItem(KEY);
   if (!text) return C.normalize({ currency: guessCurrency() });
   try { return C.normalize(JSON.parse(text)); } catch (e) {
-    if (Phone) Phone.keepBroken(); else localStorage.setItem('trips-broken', text);
+    localStorage.setItem(KEY + '-broken', text); /* set aside, so the next save doesn't overwrite it */
     return C.normalize({ currency: guessCurrency() });
   }
 }
 let state = load();
 let undo = null;
 function save() {
-  const json = JSON.stringify(state), rem = JSON.stringify(C.reminders(state, today()));
-  const ok = Phone ? Phone.save(json, rem) : (localStorage.setItem('trips', json), true);
-  if (!ok) toast('Could not save. Is the phone out of storage?');
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('Could not save. Is the phone out of storage?'); }
 }
 /* Every change goes through here, so undo always restores the state right before the latest one */
 function change(fn, message) {
@@ -58,31 +57,58 @@ const P = {
 const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 
 /* ---------------- routing ---------------- */
+let here = location.hash || '#/';
 const route = () => {
-  const [, page = '', id = '', tab = '', date = ''] = location.hash.split('/');
+  const [, page = '', id = '', tab = '', date = ''] = here.split('/');
   const trip = page === 'trip' && state.trips.find(t => t.id === id);
   return trip ? { page, trip, tab: tab || 'plan', date } : { page: ['trips', 'todos'].includes(page) ? page : '' };
 };
 let home = '#/';
-/* replace() keeps browser history flat; the back button is handled by goBack() */
-const go = h => { if (location.hash === h) render(); else location.replace(h); };
+const go = h => { here = h; history.replaceState(history.state, '', h); render(); };
 const tripUrl = (t, tab = 'plan', date) => `#/trip/${t.id}/${tab}${date ? '/' + date : ''}`;
-window.goBack = () => {
-  if ($('#ask').open) { $('#ask').close(); return true; }
-  if ($('#sheet').open) { closeSheet(); return true; }
+/* One step back: closes the top sheet, or goes up a level */
+function goBack() {
+  if ($('#ask').open) return $('#ask').close();
+  if ($('#sheet').open) return closeSheet();
   const r = route();
-  if (r.page === 'trip') { go(r.tab === 'plan' ? home : tripUrl(r.trip)); return true; }
-  if (r.page) { go('#/'); return true; }
-  if (pick) { pick = null; render(); return true; }
-  return false;
-};
+  if (r.page === 'trip') go(r.tab === 'plan' ? home : tripUrl(r.trip));
+  else if (r.page) go('#/');
+  else if (pick) { pick = null; render(); }
+}
+
+/* The phone's back button. The browser history always holds as many entries as there are steps back,
+   so each press takes one step and a press on the first screen leaves the app. */
+function depth() {
+  const r = route();
+  return $('#ask').open + $('#sheet').open + (r.page === 'trip' ? 1 + (r.tab !== 'plan') + (home !== '#/') : r.page ? 1 : 0) + (pick ? 1 : 0);
+}
+let pushed = (history.state && history.state.depth) || 0, unwinding = false, queued = false;
+function sync() {
+  if (queued) return;
+  queued = true;
+  setTimeout(() => {
+    queued = false;
+    if (unwinding) return;
+    const d = depth();
+    if (pushed > d) { unwinding = true; history.go(d - pushed); }
+    while (pushed < d) history.pushState({ depth: ++pushed }, '', here);
+  });
+}
+window.addEventListener('popstate', ev => {
+  pushed = (ev.state && ev.state.depth) || 0;
+  history.replaceState(ev.state, '', here);
+  if (unwinding) unwinding = false;
+  else while (depth() > pushed) { const d = depth(); goBack(); if (depth() >= d) break; }
+  sync();
+});
 
 /* ---------------- views ---------------- */
 let month = today().slice(0, 7), pick = null, lastView = '';
 
 function render() {
   const r = route();
-  if (r.page !== 'trip') home = location.hash || '#/';
+  if (r.page !== 'trip') home = here;
+  sync();
   const strip = $('.days'), sx = strip ? strip.scrollLeft : 0;
   const view = r.page + (r.trip ? r.trip.id + r.tab : '');
   $('#app').innerHTML = r.page === 'trip' ? tripView(r)
@@ -114,6 +140,7 @@ function calView() {
   const next = byStart(state.trips.filter(t => t.end >= today()))[0];
   const inMonth = byStart(state.trips.filter(t => t.start.slice(0, 7) <= month && t.end.slice(0, 7) >= month && t !== next));
   const weeks = C.monthGrid(month, weekStart);
+  const urgent = openTodos().filter(isUrgent);
   const cell = d => {
     const on = tripsOn(d), t = on[0], sel = pick && d >= pick.a && d <= (pick.b || pick.a);
     const cls = ['day', !d.startsWith(month) && 'out', t && 'trip c-' + t.color, t && t.start === d && 'first', t && t.end === d && 'last',
@@ -127,6 +154,7 @@ function calView() {
     : `<p class="muted small" style="padding:12px 4px 0">Tap your first day off, then your last, to plan a trip.</p>`;
   return `<header class="top"><h1>Trip Planner</h1><button class="icon" data-act="settings" aria-label="Settings">${ic('gear')}</button></header><main>
     ${next ? sign(next) : ''}
+    ${urgent.length ? `<div class="section" style="margin-top:20px"><h2>Due this week</h2></div><ul class="rows">${urgent.map(x => todoRow(x.trip, x, true)).join('')}</ul>` : ''}
     <section class="cal" data-swipe><header><button class="icon" data-act="month" data-n="-1" data-prev aria-label="Previous month">${ic('left')}</button>
       <h2>${fmtD(month + '-01', { month: 'long', year: 'numeric' })}</h2>
       <button class="icon" data-act="month" data-n="1" data-next aria-label="Next month">${ic('right')}</button></header>
@@ -150,10 +178,10 @@ function todoRow(t, x, showTrip) {
     <button class="body" data-act="edit-todo" data-t="${t.id}" data-id="${x.id}"><b>${esc(x.title)}</b>${meta ? `<span class="muted small">${meta}</span>` : ''}${due ? (meta ? '<br>' : '') + due : ''}</button>
     ${x.link ? `<a class="icon" href="${esc(x.link)}" target="_blank" rel="noopener" aria-label="Open link">${ic('out')}</a>` : ''}</li>`;
 }
+const openTodos = () => C.sortTodos(state.trips.filter(t => t.end >= today()).flatMap(t => t.todos.filter(x => !x.done).map(x => ({ ...x, trip: t }))));
+const isUrgent = x => !!x.due && C.diffDays(today(), x.due) <= 7;
 function todosView() {
-  const open = [];
-  state.trips.filter(t => t.end >= today()).forEach(t => t.todos.forEach(x => { if (!x.done) open.push({ ...x, trip: t }); }));
-  const rows = C.sortTodos(open), soon = rows.filter(x => x.due && C.diffDays(today(), x.due) <= 7), rest = rows.filter(x => !soon.includes(x));
+  const rows = openTodos(), soon = rows.filter(isUrgent), rest = rows.filter(x => !soon.includes(x));
   const ul = l => `<ul class="rows">${l.map(x => todoRow(x.trip, x, true)).join('')}</ul>`;
   return `<header class="top" style="min-height:72px"><h1>To-dos</h1></header><main>
     ${!rows.length ? '<div class="empty"><b>Nothing left to book</b>To-dos from all your upcoming trips show up here.</div>' : ''}
@@ -250,6 +278,7 @@ function openSheet(title, body, submit, { del, button = 'Save', ready } = {}) {
     <div class="fields">${body}</div>${submit ? `<div class="sheet-foot">${del ? `<button type="button" class="btn danger" data-act="sheet-del">${ic('bin')}Delete</button>` : ''}<button class="btn main">${button}</button></div>` : ''}</form>`;
   sheet = { submit, del };
   if (!el.open) el.showModal();
+  sync();
   if (ready) ready($('form', el));
   sheet.clean = submit ? JSON.stringify([...new FormData($('form', el))]) : null;
   /* Focusing a field would pop the keyboard over the form */
@@ -259,13 +288,13 @@ function closeSheet(force) {
   const el = $('#sheet');
   if (!force && sheet && sheet.clean && JSON.stringify([...new FormData($('form', el))]) !== sheet.clean)
     return ask('Discard your changes?', 'What you typed here has not been saved.', 'Discard', () => closeSheet(true));
-  sheet = null; el.close();
+  sheet = null; el.close(); sync();
 }
 function ask(title, text, button, yes) {
   const el = $('#ask');
   el.innerHTML = `<div class="sheet-head" style="padding-top:18px"><h2 id="ask-title">${title}</h2></div><p style="padding:0 16px 16px">${text}</p>
     <div class="sheet-foot"><button class="btn" data-act="ask-no">Cancel</button><button class="btn main" data-act="ask-yes">${button}</button></div>`;
-  ask.yes = yes; el.showModal();
+  ask.yes = yes; el.showModal(); sync();
 }
 /* Shows the browser's own hint next to the field */
 function bad(name, msg) {
@@ -383,7 +412,7 @@ function todoSheet(t, x, preset) {
     ${opts('kind', [['stay', 'Stay'], ['ticket', 'Tickets'], ['transport', 'Transport'], ['other', 'Other']], v0.kind)}
     ${f('What', inp('title', v0.title))}
     <div class="two">${f('From', inp('from', v0.from, 'type="date"'))}${f('Until', inp('to', v0.to, 'type="date"'))}</div>
-    ${f('Book or finish by', inp('due', v0.due, 'type="date"'))}<p class="muted small" style="margin-top:-8px">You get a reminder 3 days before and on the day.</p>
+    ${f('Book or finish by', inp('due', v0.due, 'type="date"'))}${!isNew && v0.due && !v0.done ? `<div style="margin:-12px 0">${lnk(C.calendarUrl(v0, t), 'cal', 'Remind me in Google Calendar')}</div>` : ''}
     ${f('Cost (' + esc(state.currency) + ')', moneyInp('cost', v0.cost))}${f('Link', inp('link', v0.link, 'inputmode="url" placeholder="Booking or ticket page"'))}
     ${f('Booking reference', inp('ref', v0.ref))}${notes(v0.notes)}
     <label class="tick"><input type="checkbox" name="done" ${v0.done ? 'checked' : ''}>Booked or done</label>`, d => {
@@ -400,7 +429,6 @@ function todoSheet(t, x, preset) {
     if (!linkOk(d.link, 'link')) return false;
     const v = { kind: d.kind, title: d.title.trim(), from, to, due: d.due, cost: C.parseMoney(d.cost), link: C.safeUrl(d.link), ref: d.ref.trim(), notes: d.notes.trim(), done: !!d.done };
     change(() => { if (isNew) t.todos.push({ ...v0, ...v }); else Object.assign(x, v); });
-    if (v.due && !v.done && Phone) Phone.askNotifications();
   }, { button: isNew ? 'Add to-do' : 'Save', del: isNew ? null : () => change(() => { t.todos = t.todos.filter(y => y !== x); }, 'To-do deleted'), ready: form => {
     const el = form.elements;
     const sync = () => {
@@ -423,12 +451,12 @@ function todoSheet(t, x, preset) {
 function settingsSheet() {
   openSheet('Settings', `${f('Currency', inp('currency', state.currency, 'maxlength="5"'))}
     <div class="menu" style="padding:0;margin:0 -10px"><button type="button" data-act="export">${ic('down')}Save a backup file</button><button type="button" data-act="import">${ic('copy')}Restore from a backup file</button></div>
-    <p class="muted small">Your trips are stored on this phone, and in its Google backup if you have that turned on. A backup file lets you move them yourself.</p>`,
+    <p class="muted small">Your trips are stored only in this browser on this phone. Clearing Chrome's site data deletes them, so save a backup file now and then.</p>`,
   d => change(() => { state.currency = d.currency.trim() || state.currency; }));
 }
 
 /* ---- text shared from Google Maps or any other app ---- */
-window.receiveShare = text => {
+const receiveShare = text => {
   const p = C.parseShared(text);
   if ($('#ask').open) $('#ask').close();
   /* An open form with a link field (say, after "Open Google Maps") takes the link itself */
@@ -454,7 +482,7 @@ window.receiveShare = text => {
 };
 
 /* ---- backup ---- */
-window.receiveBackup = text => {
+const receiveBackup = text => {
   let s = null;
   try { const raw = JSON.parse(text); if (raw && Array.isArray(raw.trips)) s = C.normalize(raw); } catch (e) { /* reported below */ }
   if (!s) return toast('That file is not a Trip Planner backup');
@@ -464,13 +492,13 @@ window.receiveBackup = text => {
   });
 };
 function exportBackup() {
-  const name = 'trip-planner-' + today() + '.json', text = JSON.stringify(state, null, 1);
-  if (Phone) return Phone.exportFile(name, text);
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text])); a.download = name; a.click();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' }));
+  a.download = 'trip-planner-' + today() + '.json'; a.click();
+  toast('Backup saved to Downloads');
 }
 function importBackup() {
-  if (Phone) return Phone.importFile();
-  const i = document.createElement('input'); i.type = 'file'; i.onchange = () => i.files[0].text().then(window.receiveBackup); i.click();
+  const i = document.createElement('input'); i.type = 'file'; i.onchange = () => i.files[0].text().then(receiveBackup); i.click();
 }
 
 let toastTimer;
@@ -482,11 +510,10 @@ function toast(msg, canUndo) {
   clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, 7000);
 }
 const hideToast = () => $('#toast').classList.remove('on');
-window.toast = toast;
 
 /* ---------------- events ---------------- */
 const acts = {
-  back: () => window.goBack(), close: () => closeSheet(), settings: settingsSheet, 'new-trip': () => tripSheet(),
+  back: () => goBack(), close: () => closeSheet(), settings: settingsSheet, 'new-trip': () => tripSheet(),
   'ask-no': () => $('#ask').close(), 'ask-yes': () => { $('#ask').close(); ask.yes(); },
   undo: () => { if (undo) { state = C.normalize(JSON.parse(undo)); undo = null; save(); render(); } hideToast(); },
   month: e => { month = C.addMonths(month, +e.n); render(); },
@@ -504,7 +531,8 @@ const acts = {
   'edit-trip': (e, t) => tripSheet(t),
   'share-trip': (e, t) => {
     const text = C.itinerary(t, dFull);
-    if (Phone) Phone.share(t.name, text); else navigator.clipboard.writeText(text).then(() => toast('Itinerary copied'));
+    if (navigator.share) navigator.share({ title: t.name, text }).catch(() => {}); /* rejects when the user cancels */
+    else navigator.clipboard.writeText(text).then(() => toast('Itinerary copied'));
   },
   'add-item': (e, t) => itemSheet(t, null, e.type, { date: e.d }), 'edit-item': (e, t) => itemSheet(t, t.items.find(x => x.id === e.id)),
   'add-todo': (e, t) => todoSheet(t, null, e.d ? { kind: 'ticket', from: e.d, to: e.d } : {}),
@@ -541,6 +569,9 @@ document.addEventListener('submit', ev => {
   if (cur && cur.submit(formData()) !== false && sheet === cur) closeSheet(true);
 });
 $('#sheet').addEventListener('cancel', ev => { ev.preventDefault(); closeSheet(); });
+/* The browser may close a dialog by itself on the back button */
+$('#sheet').addEventListener('close', () => { if (!$('#sheet').open) sheet = null; sync(); });
+$('#ask').addEventListener('close', sync);
 /* Notes save while typing, without redrawing the page under the keyboard */
 document.addEventListener('input', ev => {
   const { note, t: id } = ev.target.dataset;
@@ -559,16 +590,39 @@ document.addEventListener('touchend', ev => {
   const el = $(`[data-swipe] ${dx < 0 ? '[data-next]' : '[data-prev]'}`);
   if (el) el.click();
 }, { passive: true });
-window.addEventListener('hashchange', render);
 
 /* Theme and the current date can change while the app sits in the background */
-window.setDark = on => { document.documentElement.dataset.theme = on ? 'dark' : 'light'; };
+const setDark = on => { document.documentElement.dataset.theme = on ? 'dark' : 'light'; };
 const mq = matchMedia('(prefers-color-scheme: dark)');
-if (Phone) window.setDark(Phone.isDark());
-else { window.setDark(mq.matches); mq.addEventListener('change', e => window.setDark(e.matches)); }
+setDark(mq.matches); mq.addEventListener('change', e => setDark(e.matches));
 let shown = today();
-window.onResume = () => { if (today() !== shown) { shown = today(); if (!document.activeElement.dataset.note) render(); } };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) window.onResume(); });
+const onResume = () => { if (today() !== shown) { shown = today(); if (!document.activeElement.dataset.note) render(); } };
+document.addEventListener('visibilitychange', () => { if (!document.hidden) onResume(); });
 
 render();
-if (Phone) save(); /* brings the phone's reminder list up to date */
+
+/* ---------------- installed app ---------------- */
+/* Another tab or window changed the trips */
+window.addEventListener('storage', ev => { if (ev.key === KEY) { if ($('#sheet').open) closeSheet(true); state = load(); undo = null; render(); } });
+
+/* The share sheet opens the app with ?title=&text=&url= (see manifest.webmanifest) */
+function takeShare(url) {
+  const q = new URL(url, location.href).searchParams;
+  const title = q.get('title') || '', body = [q.get('text'), q.get('url')].filter(Boolean).join('\n');
+  if (!title && !body) return;
+  receiveShare(/^https?:\/\/\S+$/.test(body) && title ? title + '\n' + body : body || title);
+}
+const openedAt = location.href;
+if (location.search) { history.replaceState(history.state, '', location.pathname + here); takeShare(openedAt); }
+/* While the app is open, shares arrive here instead of reloading it, so a half-filled form survives */
+if (window.launchQueue) {
+  let first = true;
+  launchQueue.setConsumer(p => {
+    const own = first && p.targetURL === openedAt; /* the launch that loaded this page, handled above */
+    first = false;
+    if (!own && p.targetURL) takeShare(p.targetURL);
+  });
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
