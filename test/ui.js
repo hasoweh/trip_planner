@@ -1,0 +1,153 @@
+/* Walks through the whole app in a phone-sized browser.
+   Usage: node test/ui.js [light|dark] [screenshot folder]   (needs Playwright) */
+const path = require('path');
+const { chromium } = require('playwright');
+const theme = process.argv[2] || 'light';
+const shots = process.argv[3];
+
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 384, height: 820 }, hasTouch: true, isMobile: true, colorScheme: theme, locale: 'en-GB' });
+  const p = await ctx.newPage();
+  const errors = [];
+  let failed = 0;
+  p.on('pageerror', e => errors.push(e.message));
+  p.on('console', m => m.type() === 'error' && errors.push(m.text()));
+  await p.clock.setFixedTime(new Date('2027-05-20T10:00:00'));
+  await p.goto('file://' + path.resolve(__dirname, '../app/src/main/assets/index.html'));
+
+  const shot = async n => { if (shots) { await p.waitForTimeout(80); await p.screenshot({ path: path.join(shots, theme + '-' + n + '.png') }); } };
+  const act = a => p.click(`[data-act="${a}"]`);
+  const ok = (c, m) => { if (!c) failed++; console.log(c ? 'ok  ' : 'FAIL', m); };
+  const submit = () => p.click('#sheet .sheet-foot .main');
+  const state = () => p.evaluate(() => state);
+  const trip = async () => (await state()).trips[0];
+  const seg = n => p.click(`.seg a:nth-child(${n})`);
+
+  await shot('00-empty');
+  await p.click('[data-next]');
+  await p.click('[data-d="2027-06-12"]');
+  await p.click('[data-d="2027-06-18"]');
+  await shot('01-pick');
+  await act('plan-pick');
+  await submit();
+  ok(await p.isVisible('#sheet[open]'), 'trip without a name is refused');
+  await p.fill('[name=name]', 'Norway road trip');
+  await p.fill('[name=place]', 'Western Norway');
+  await p.fill('[name=budget]', '2.500,00');
+  await shot('02-trip');
+  await submit();
+  ok((await trip()).budget === 2500, 'trip created from calendar');
+  await shot('03-empty-day');
+
+  await act('add-stay');
+  await p.fill('[name=title]', 'Hotel Oleana, Bergen');
+  await p.fill('[name=to]', '2027-06-14');
+  await p.fill('[name=due]', '2027-05-23');
+  await p.fill('[name=cost]', '320');
+  await shot('04-todo');
+  await submit();
+
+  await p.click('[data-type=activity]');
+  await p.fill('[name=title]', 'Fløibanen funicular');
+  await p.fill('[name=time]', '14:30');
+  await p.fill('[name=place]', 'Fløibanen, Bergen');
+  await p.fill('[name=cost]', '18,50');
+  await p.check('[name=ticket]');
+  await shot('05-activity');
+  await submit();
+  await p.click('[data-type=activity]');
+  await p.fill('[name=title]', 'Fish market lunch');
+  await p.fill('[name=time]', '12:00');
+  await p.fill('[name=place]', 'Fisketorget, Bergen');
+  await submit();
+
+  await p.click('[data-type=route]');
+  await p.check('[name=how][value=stops]');
+  await p.locator('[name=stop]').nth(1).fill('Voss');
+  await act('stop-add');
+  await p.locator('[name=stop]').nth(2).fill('Flåm');
+  await p.fill('[name=title]', 'Fjord drive');
+  await p.fill('[name=time]', '16:00');
+  await shot('06-route');
+  await submit();
+  await p.fill('[data-note]', 'Pick up car before noon');
+  await shot('07-plan');
+  await p.evaluate(() => scrollTo(0, 9999));
+  await shot('08-plan-bottom');
+  const links = await p.$$eval('main a.link', a => a.map(x => x.href));
+  ok(links.includes('https://www.google.com/maps/dir/?api=1&destination=Fl%C3%A5m&waypoints=Voss&travelmode=driving'), 'route opens in Google Maps');
+  ok(links.some(l => l.includes('origin=Fisketorget')), 'day drive follows the time order');
+
+  await p.evaluate(() => receiveShare('Directions from Bergen to Ålesund\nhttps://maps.app.goo.gl/abc'));
+  await shot('09-share');
+  await p.selectOption('[name=date]', '2027-06-15');
+  await submit();
+  await p.waitForSelector('#sheet [name=link]');
+  ok(await p.inputValue('#sheet [name=link]') === 'https://maps.app.goo.gl/abc', 'shared link fills the route form');
+  await submit();
+  ok((await trip()).items.length === 4, 'shared route saved');
+  await p.click('[data-type=route]');
+  await p.fill('[name=title]', 'My draft');
+  await p.evaluate(() => receiveShare('https://maps.app.goo.gl/def'));
+  ok(await p.inputValue('#sheet [name=link]') === 'https://maps.app.goo.gl/def' && await p.inputValue('#sheet [name=title]') === 'My draft', 'sharing into an open form keeps the draft');
+  await p.evaluate(() => goBack());
+  await shot('10-discard');
+  await act('ask-yes');
+  ok((await trip()).items.length === 4, 'discarded draft is not saved');
+
+  await seg(2);
+  await shot('11-todos');
+  await p.click('.check');
+  await seg(3);
+  await act('pack-starter');
+  await p.fill('[data-form] input', 'Rain <b>jacket</b>');
+  await p.keyboard.press('Enter');
+  await shot('12-packing');
+  await p.click('[data-act=pack-del] >> nth=0');
+  await act('undo');
+  ok((await trip()).packing.length === 16, 'undo brings an item back');
+  await seg(4);
+  await shot('13-budget');
+
+  await act('edit-trip');
+  await p.fill('[name=start]', '2027-06-13');
+  await p.dispatchEvent('[name=start]', 'change');
+  ok(await p.inputValue('[name=end]') === '2027-06-19', 'moving the first day keeps the length');
+  ok(await p.isVisible('#shift'), 'moving plans along is offered');
+  await submit();
+  ok((await trip()).items[0].date === '2027-06-13', 'plans moved with the trip');
+  await act('edit-trip');
+  await p.fill('[name=end]', '2027-06-14');
+  await submit();
+  await seg(1);
+  await p.waitForSelector('.days');
+  ok((await p.$$('.days a')).length === 3, 'plans outside a shortened trip stay visible');
+
+  await act('back');
+  await shot('14-home');
+  await p.click('nav.tabs a:nth-child(3)');
+  await shot('15-all-todos');
+  await p.click('nav.tabs a:nth-child(2)');
+  await shot('16-trips');
+  await p.reload();
+  ok((await trip()).items.length === 4, 'everything survives a restart');
+  ok((await trip()).dayNotes['2027-06-13'] === 'Pick up car before noon', 'notes survive too');
+
+  const backup = await p.evaluate(() => JSON.stringify(state));
+  await p.click('.sign');
+  await act('edit-trip');
+  await act('sheet-del');
+  ok((await state()).trips.length === 0, 'trip deleted');
+  await p.evaluate(t => receiveBackup(t), backup);
+  await act('ask-yes');
+  ok((await state()).trips.length === 1, 'backup restored');
+  await p.evaluate(() => receiveBackup('{}'));
+  ok((await state()).trips.length === 1, 'a wrong file changes nothing');
+  ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'no sideways scrolling');
+  await act('settings');
+  await shot('17-settings');
+  ok(!errors.length, 'no script errors ' + errors.join('; '));
+  await browser.close();
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.log(e.message); process.exit(1); });
