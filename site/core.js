@@ -243,7 +243,43 @@
     return out.join('\n');
   }
 
+  /* iCalendar limits lines to 75 bytes; longer ones continue after a line break and a space */
+  function foldLine(line) {
+    let out = '', size = 0;
+    for (const ch of line) {
+      const c = ch.codePointAt(0), n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+      if (size + n > 75) { out += '\r\n '; size = 1; }
+      out += ch; size += n;
+    }
+    return out;
+  }
+
+  /* The trip as an .ics file: one event per activity, route and stay, or '' if there are none.
+     Times carry no time zone, as the app doesn't know it. Costs, notes and booking references
+     stay out, because the file is meant to be passed on. */
+  function calendarFile(trip, now = new Date()) {
+    const day = d => d.replace(/-/g, '');
+    const text = s => s.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ').replace(/[\\;,]/g, '\\$&').replace(/\n/g, '\\n');
+    const stamp = now.toISOString().replace(/[-:]|\.\d+/g, '');
+    const allDay = (from, to) => ['DTSTART;VALUE=DATE:' + day(from), 'DTEND;VALUE=DATE:' + day(addDays(to, 1)), 'TRANSP:TRANSPARENT'];
+    const hour = (d, time) => { /* activities have no end time, so they get an hour */
+      const h = +time.slice(0, 2), at = (x, n) => day(x) + 'T' + String(n).padStart(2, '0') + time.slice(3) + '00';
+      return ['DTSTART:' + at(d, h), 'DTEND:' + (h < 23 ? at(d, h + 1) : at(addDays(d, 1), 0))];
+    };
+    const event = (x, title, when, place, links) => ['BEGIN:VEVENT', 'UID:' + x.id + '@trip-planner', 'DTSTAMP:' + stamp, ...when,
+      'SUMMARY:' + text(title), ...(place ? ['LOCATION:' + text(place)] : []),
+      'DESCRIPTION:' + text([trip.name, ...links.filter(Boolean)].join('\n')), 'END:VEVENT'];
+    const events = [
+      ...trip.todos.filter(t => t.kind === 'stay' && t.from && t.from <= trip.end && t.to > trip.start)
+        .map(t => event(t, 'Stay: ' + t.title, allDay(t.from, t.to), '', [t.link])), /* up to and including check-out day */
+      ...range(trip.start, trip.end).flatMap(d => dayItems(trip, d))
+        .map(i => event(i, i.title, i.time ? hour(i.date, i.time) : allDay(i.date, i.date), i.type === 'route' ? '' : i.place, [webUrl(i), mapUrl(i)]))];
+    if (!events.length) return '';
+    return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Trip Planner//EN', 'CALSCALE:GREGORIAN',
+      ...events.flat(), 'END:VCALENDAR'].map(l => foldLine(l) + '\r\n').join('');
+  }
+
   return { COLORS, KINDS, MAX_DAYS, MAX_STOPS, uid, isDate, addDays, diffDays, localToday, range, monthGrid, addMonths,
     parseMoney, safeUrl, newTrip, normalize, dayItems, coversNight, touchesDay, openNights, outside, shiftPlans, budget,
-    sortTodos, searchUrl, routeUrl, isMaps, mapUrl, webUrl, dayRouteUrl, parseShared, routeTitle, calendarUrl, itinerary };
+    sortTodos, searchUrl, routeUrl, isMaps, mapUrl, webUrl, dayRouteUrl, parseShared, routeTitle, calendarUrl, itinerary, calendarFile };
 });

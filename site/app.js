@@ -194,7 +194,7 @@ function tripView({ trip: t, tab, date }) {
   const segs = [['plan', 'Plan'], ['todos', 'To-dos' + (openN ? ' ' + openN : '')], ['packing', 'Packing'], ['budget', 'Budget']];
   const body = { todos: tripTodos, packing: packingView, budget: budgetView }[tab] || planView;
   return `<header class="top" style="padding-left:4px"><button class="icon" data-act="back" aria-label="Back">${ic('left')}</button><span style="flex:1"></span>
-    <button class="icon" data-act="share-trip" aria-label="Share itinerary">${ic('share')}</button><button class="icon" data-act="edit-trip" aria-label="Edit trip">${ic('edit')}</button></header>
+    <button class="icon" data-act="share-trip" aria-label="Share trip">${ic('share')}</button><button class="icon" data-act="edit-trip" aria-label="Edit trip">${ic('edit')}</button></header>
     <main class="c-${t.color}">${sign(t, 'div')}<nav class="seg">${segs.map(([k, l]) => `<a href="${tripUrl(t, k)}" ${k === tab ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>${body(t, date)}</main>`;
 }
 
@@ -455,6 +455,11 @@ function settingsSheet() {
   d => change(() => { state.currency = d.currency.trim() || state.currency; }));
 }
 
+function shareSheet() {
+  openSheet('Share trip', `<div class="menu" style="padding:0;margin:0 -10px"><button type="button" data-act="share-text">${ic('share')}Share itinerary as text</button><button type="button" data-act="save-calendar">${ic('cal')}Save a calendar file</button></div>
+    <p class="muted small">The calendar file holds your activities, routes and stays. Send it to anyone, or import it on a computer: in Google Calendar, open Settings, then Import &amp; export. Changes you make here later do not reach the calendar.</p>`);
+}
+
 /* ---- text shared from Google Maps or any other app ---- */
 const receiveShare = text => {
   const p = C.parseShared(text);
@@ -491,10 +496,13 @@ const receiveBackup = text => {
     change(() => { if (!s.currency) s.currency = state.currency; state = s; }, 'Backup restored'); go('#/');
   });
 };
-function exportBackup() {
+function saveFile(name, type, text) {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' }));
-  a.download = 'trip-planner-' + today() + '.json'; a.click();
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click();
+}
+function exportBackup() {
+  saveFile('trip-planner-' + today() + '.json', 'application/json', JSON.stringify(state, null, 1));
   toast('Backup saved to Downloads');
 }
 function importBackup() {
@@ -529,10 +537,18 @@ const acts = {
   'open-day': e => { closeSheet(true); go(e.u); },
   unpick: () => { pick = null; render(); }, 'plan-pick': () => tripSheet(null, pick.a, pick.b),
   'edit-trip': (e, t) => tripSheet(t),
-  'share-trip': (e, t) => {
+  'share-trip': shareSheet,
+  'save-calendar': (e, t) => {
+    const ics = C.calendarFile(t);
+    if (!ics) return toast('Add an activity, route or stay first');
+    saveFile((t.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60) || 'trip') + '.ics', 'text/calendar', ics);
+    closeSheet(true); toast('Calendar file saved to Downloads');
+  },
+  'share-text': (e, t) => {
     const text = C.itinerary(t, dFull);
     if (navigator.share) navigator.share({ title: t.name, text }).catch(() => {}); /* rejects when the user cancels */
     else navigator.clipboard.writeText(text).then(() => toast('Itinerary copied'));
+    closeSheet(true);
   },
   'add-item': (e, t) => itemSheet(t, null, e.type, { date: e.d }), 'edit-item': (e, t) => itemSheet(t, t.items.find(x => x.id === e.id)),
   'add-todo': (e, t) => todoSheet(t, null, e.d ? { kind: 'ticket', from: e.d, to: e.d } : {}),

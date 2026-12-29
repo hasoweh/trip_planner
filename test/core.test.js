@@ -70,6 +70,28 @@ test('calendar link is an all-day event on the due date', () => {
   eq(C.calendarUrl(todo({ title: 'Hotel & car', due: '2027-05-31' }), trip()),
     'https://calendar.google.com/calendar/render?action=TEMPLATE&text=Hotel%20%26%20car%20(Alps)&dates=20270531/20270601');
 });
+test('calendar file has one event per activity, route and stay', () => {
+  const act = p => ({ id: 'a', type: 'activity', date: '2027-06-02', time: '', title: 'x', place: '', link: '', stops: [], mode: 'driving', notes: 'secret', ...p });
+  const file = p => C.calendarFile(trip(p), new Date('2027-05-20T10:00:00.123Z'));
+  eq(file({ items: [act({ date: '2027-07-01' })], todos: [todo({ due: '2027-05-01' })] }), '');
+  const raw = file({
+    todos: [todo({ id: 's', kind: 'stay', title: 'Hut', from: '2027-06-01', to: '2027-06-03', ref: 'secret', link: '' })],
+    items: [act({ id: 'b', time: '23:30', title: 'Bar; late, \\o/\nnext', place: 'Bern, CH' }), act({ id: 'c' }), act({ id: 'd', type: 'route', stops: ['', 'Flåm'] })] });
+  eq(raw.split('\r\n').every(l => Buffer.byteLength(l) <= 75 && !l.includes('\n')), true);
+  const l = raw.replace(/\r\n /g, '').split('\r\n');
+  eq(l.filter(x => x === 'BEGIN:VEVENT').length, 4);
+  const has = (...x) => x.forEach(y => eq([y, l.includes(y)], [y, true]));
+  has('DTSTAMP:20270520T100000Z', 'UID:s@trip-planner', 'DTSTART;VALUE=DATE:20270601', 'DTEND;VALUE=DATE:20270604'); /* check-out day included */
+  has('DTSTART:20270602T233000', 'DTEND:20270603T003000', 'SUMMARY:Bar\\; late\\, \\\\o/\\nnext', 'LOCATION:Bern\\, CH');
+  has('DTSTART;VALUE=DATE:20270602', 'DTEND;VALUE=DATE:20270603', 'DESCRIPTION:Alps\\n' + C.routeUrl(['', 'Flåm'], 'driving'));
+  eq(raw.includes('secret'), false);
+});
+test('calendar file folds long lines without breaking characters', () => {
+  const title = '🏔️å'.repeat(60);
+  const raw = C.calendarFile(trip({ todos: [todo({ kind: 'stay', title, from: '2027-06-01', to: '2027-06-02' })] }));
+  eq(raw.split('\r\n').every(l => Buffer.byteLength(l) <= 75 && l.isWellFormed()), true);
+  eq(raw.replace(/\r\n /g, '').includes('SUMMARY:Stay: ' + title + '\r\n'), true);
+});
 test('normalize survives junk and round-trips good data', () => {
   eq(C.normalize(null).trips, []);
   eq(C.normalize({ trips: [{ start: 'x' }, 5, { start: '2027-01-02', end: '2027-01-01' }] }).trips, []);
