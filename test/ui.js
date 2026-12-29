@@ -92,6 +92,14 @@ const server = http.createServer((q, r) => {
   ok(links.includes('https://www.google.com/maps/dir/?api=1&destination=Fl%C3%A5m&waypoints=Voss&travelmode=driving'), 'route opens in Google Maps');
   ok(links.some(l => l.includes('origin=Fisketorget')), 'day drive follows the time order');
 
+  await act('share-trip');
+  await shot('08b-share-trip');
+  const [file] = await Promise.all([p.waitForEvent('download'), act('save-calendar')]);
+  const ics = fs.readFileSync(await file.path(), 'utf8');
+  ok(file.suggestedFilename() === 'Norway-road-trip.ics' && ics.split('BEGIN:VEVENT').length === 5, 'calendar file has every plan');
+  ok(!(await p.isVisible('#sheet[open]')), 'saving the calendar file closes the sheet');
+  if (shots) fs.writeFileSync(path.join(shots, 'trip.ics'), ics);
+
   await p.evaluate(() => receiveShare('Directions from Bergen to Ålesund\nhttps://maps.app.goo.gl/abc'));
   await shot('09-share');
   await p.selectOption('[name=date]', '2027-06-15');

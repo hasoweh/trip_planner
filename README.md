@@ -28,4 +28,6 @@ node --test test/core.test.js   # logic
 node test/ui.js                 # walks through the app in a browser, needs Playwright
 ```
 
+The share button on a trip sends the itinerary as text or saves a calendar file (`.ics`) to import into Google Calendar.
+
 The font is Overpass (licence in `site/fonts`).
