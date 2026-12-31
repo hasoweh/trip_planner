@@ -99,6 +99,17 @@ test('normalize survives junk and round-trips good data', () => {
   eq(good.trips[0].items[0].link, '');
   eq(C.normalize(JSON.parse(JSON.stringify(good))), good);
 });
+test('map pins follow the plan, one per place', () => {
+  const item = p => ({ id: C.uid(), type: 'activity', date: '2027-06-02', time: '', title: 'x', place: '', link: '', stops: [], ...p });
+  const t = trip({
+    todos: [todo({ id: 'out', kind: 'stay', title: 'Hut', place: 'Hut, Bern', from: '2027-06-01', to: '2027-06-02' }),
+      todo({ id: 'in', kind: 'stay', title: 'Inn', from: '2027-06-02', to: '2027-06-03' })],
+    items: [item({ id: 'r', type: 'route', time: '12:00', title: 'Drive', stops: ['', 'Thun', 'hut, bern '] }), item({ id: 'a', time: '09:00', title: 'Museum', place: 'Museum' }),
+      item({ title: 'Relax' }), item({ title: 'Shared', type: 'route', link: 'https://maps.app.goo.gl/x' })] });
+  const { pins, missing, numbers } = C.dayPins(t, '2027-06-02');
+  eq(pins.map(p => [p.query, p.stops.map(s => s.label).join()]), [['Hut, Bern', '1,3b'], ['Museum', '2'], ['Thun', '3a']]);
+  eq([missing, numbers], [['Shared', 'Inn'], { out: 1, a: 2, r: 3 }]);
+});
 test('map and website links stay separate', () => {
   const a = { type: 'activity', place: 'Louvre', link: 'https://ticket.louvre.fr/' };
   eq([C.mapUrl(a), C.webUrl(a)], [C.searchUrl('Louvre'), a.link]);

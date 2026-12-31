@@ -86,7 +86,7 @@
           id: id(d.id), kind: KINDS.includes(d.kind) ? d.kind : 'other', title: str(d.title, 300),
           from: isDate(d.from) ? d.from : '', to: isDate(d.to) && isDate(d.from) && d.to >= d.from ? d.to : (isDate(d.from) ? d.from : ''),
           due: isDate(d.due) ? d.due : '', done: !!d.done, link: safeUrl(d.link), ref: str(d.ref, 200),
-          cost: money(d.cost), notes: str(d.notes), itemId: str(d.itemId, 40) })),
+          place: str(d.place, 500), cost: money(d.cost), notes: str(d.notes), itemId: str(d.itemId, 40) })),
         packing: list(t.packing).map(p => ({ id: id(p.id), text: str(p.text, 200), done: !!p.done })) };
       Object.entries(t.dayNotes && typeof t.dayNotes === 'object' ? t.dayNotes : {})
         .forEach(([d, n]) => { if (isDate(d) && str(n)) trip.dayNotes[d] = str(n); });
@@ -168,6 +168,29 @@
   function dayRouteUrl(trip, date) {
     const places = dayItems(trip, date).filter(i => i.type === 'activity' && i.place).map(i => i.place);
     return places.length > 1 && places.length <= MAX_STOPS ? routeUrl(places, 'driving') : '';
+  }
+
+  /* The day's places for the map, numbered in the order of the plan: the hotel you leave, activities and routes, tonight's stay.
+     Each place is one pin, also when it comes up more than once. "missing" are plans that belong on a map but have no place. */
+  function dayPins(trip, date) {
+    const stays = trip.todos.filter(t => t.kind === 'stay' && t.from);
+    const plans = [
+      ...stays.filter(t => t.from < date && t.to === date).map(t => ({ id: t.id, title: 'Check out: ' + t.title, places: [t.place] })),
+      ...dayItems(trip, date).map(i => ({ id: i.id, title: i.title, places: i.type === 'route' ? i.stops : [i.place], skip: i.type !== 'route' && !isMaps(i.link) })),
+      ...stays.filter(t => coversNight(t, date)).slice(0, 1).map(t => ({ id: t.id, title: t.title, places: [t.place] }))];
+    const pins = [], missing = [], numbers = {};
+    let n = 0;
+    plans.forEach(p => {
+      const places = p.places.map(x => (x || '').trim()).filter(Boolean);
+      if (!places.length) { if (!p.skip) missing.push(p.title); return; }
+      numbers[p.id] = ++n;
+      places.forEach((query, i) => {
+        const stop = { label: n + (places.length > 1 ? String.fromCharCode(97 + i % 26) : ''), title: p.title };
+        const same = pins.find(x => x.query.toLowerCase() === query.toLowerCase());
+        if (same) same.stops.push(stop); else pins.push({ query, stops: [stop] });
+      });
+    });
+    return { pins, missing, numbers };
   }
 
   const decode = s => { try { return decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { return s; } };
@@ -271,7 +294,7 @@
       'DESCRIPTION:' + text([trip.name, ...links.filter(Boolean)].join('\n')), 'END:VEVENT'];
     const events = [
       ...trip.todos.filter(t => t.kind === 'stay' && t.from && t.from <= trip.end && t.to > trip.start)
-        .map(t => event(t, 'Stay: ' + t.title, allDay(t.from, t.to), '', [t.link])), /* up to and including check-out day */
+        .map(t => event(t, 'Stay: ' + t.title, allDay(t.from, t.to), t.place, [t.link])), /* up to and including check-out day */
       ...range(trip.start, trip.end).flatMap(d => dayItems(trip, d))
         .map(i => event(i, i.title, i.time ? hour(i.date, i.time) : allDay(i.date, i.date), i.type === 'route' ? '' : i.place, [webUrl(i), mapUrl(i)]))];
     if (!events.length) return '';
@@ -281,5 +304,5 @@
 
   return { COLORS, KINDS, MAX_DAYS, MAX_STOPS, uid, isDate, addDays, diffDays, localToday, range, monthGrid, addMonths,
     parseMoney, safeUrl, newTrip, normalize, dayItems, coversNight, touchesDay, openNights, outside, shiftPlans, budget,
-    sortTodos, searchUrl, routeUrl, isMaps, mapUrl, webUrl, dayRouteUrl, parseShared, routeTitle, calendarUrl, itinerary, calendarFile };
+    sortTodos, searchUrl, routeUrl, isMaps, mapUrl, webUrl, dayRouteUrl, dayPins, parseShared, routeTitle, calendarUrl, itinerary, calendarFile };
 });

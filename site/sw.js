@@ -2,7 +2,7 @@
    which makes the browser fetch every file again; the new version shows the next time the app opens. */
 const PREFIX = 'trip-planner-';
 const CACHE = PREFIX + 'dev';
-const FILES = ['./', 'style.css', 'core.js', 'app.js', 'manifest.webmanifest', 'fonts/overpass.woff2', 'fonts/overpass-ext.woff2',
+const FILES = ['./', 'style.css', 'core.js', 'map.js', 'app.js', 'manifest.webmanifest', 'fonts/overpass.woff2', 'fonts/overpass-ext.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png'];
 
 self.addEventListener('install', e => {

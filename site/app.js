@@ -120,6 +120,8 @@ function render() {
     if (view === lastView) { s.scrollLeft = sx; s.scrollTo({ left: mid, behavior: 'smooth' }); } else s.scrollLeft = mid;
   }
   lastView = view;
+  const day = $('[data-map]');
+  if (day) DayMap.show(r.trip, day.dataset.map);
 }
 const tabs = p => `<nav class="tabs">${[['', 'cal', 'Calendar'], ['trips', 'bag', 'Trips'], ['todos', 'list', 'To-dos']]
   .map(([k, i, l]) => `<a href="#/${k}" ${p === k ? 'aria-current="page"' : ''}>${ic(i)}${l}</a>`).join('')}</nav>`;
@@ -206,17 +208,19 @@ function planView(t, date) {
   const stay = t.todos.find(x => C.coversNight(x, d)), out = t.todos.filter(x => x.kind === 'stay' && x.from < d && x.to === d);
   const todos = C.sortTodos(t.todos.filter(x => x.kind !== 'stay' && C.touchesDay(x, d)));
   const dr = C.dayRouteUrl(t, d), i = days.indexOf(d);
+  const where = C.dayPins(t, d), no = x => (DayMap.key() && where.numbers[x.id]) || '';
   const lostDays = [...new Set(lost.map(x => x.date))].sort();
   const strip = [...days, ...lostDays].sort();
   return `<nav class="days" aria-label="Days">${strip.map(x => `<a href="${tripUrl(t, 'plan', x)}" class="${t.items.some(y => y.date === x) ? 'has' : ''}" ${x === d ? 'aria-current="date"' : ''} aria-label="${esc(dLong(x))}">
       ${fmtD(x, { weekday: 'short' })}<b>${+x.slice(8)}</b>${fmtD(x, { month: 'short' })}<u></u></a>`).join('')}</nav>
+    <div data-map="${d}">${DayMap.html(where)}</div>
     <section data-swipe>
     ${i > 0 ? `<a hidden data-prev href="${tripUrl(t, 'plan', days[i - 1])}"></a>` : ''}${i >= 0 && i < days.length - 1 ? `<a hidden data-next href="${tripUrl(t, 'plan', days[i + 1])}"></a>` : ''}
     <div class="section" style="margin:14px 0 4px"><h2>${i < 0 ? '' : `Day ${i + 1}: `}${dLong(d)}</h2></div>
     ${i < 0 ? '<p class="small muted">This day is outside the trip dates. Move these plans, or change the trip dates.</p>' : ''}
-    ${items.length || out.length || stay ? `<div class="road">${out.map(x => stop('', 'route', 'edit-todo', x, 'Check out: ' + x.title, '', '')).join('')}${items.map(x => itemCard(t, x)).join('')}
-      ${stay ? stop('Night', '', 'edit-todo', stay, stay.title, [stay.done ? 'Booked' : 'Not booked yet', stay.ref && 'Ref ' + stay.ref].filter(Boolean).join(' • '),
-        lnk(C.searchUrl(stay.title + (t.place ? ', ' + t.place : '')), 'pin', 'Find on map') + (stay.link ? lnk(stay.link, 'out', 'Booking') : '')) : ''}</div>`
+    ${items.length || out.length || stay ? `<div class="road">${out.map(x => stop('', 'route', 'edit-todo', x, 'Check out: ' + x.title, '', '', no(x))).join('')}${items.map(x => itemCard(t, x, no(x))).join('')}
+      ${stay ? stop('Night', '', 'edit-todo', stay, stay.title, [stay.place, stay.done ? 'Booked' : 'Not booked yet', stay.ref && 'Ref ' + stay.ref].filter(Boolean).join(' • '),
+        lnk(C.searchUrl(stay.place || stay.title + (t.place ? ', ' + t.place : '')), 'pin', 'Find on map') + (stay.link ? lnk(stay.link, 'out', 'Booking') : ''), no(stay)) : ''}</div>`
     : '<div class="empty"><b>Nothing planned yet</b>Add an activity or a drive for this day.</div>'}
     ${dr ? `<div>${lnk(dr, 'road', 'Drive to all places in order')}</div>` : ''}
     ${!stay && i >= 0 && d < t.end ? `<button class="warn" data-act="add-stay" data-d="${d}"><span>No place to stay this night</span><u>Add</u></button>` : ''}
@@ -226,14 +230,14 @@ function planView(t, date) {
     <label class="f" style="margin-top:22px"><span>Notes for this day</span><textarea data-note="${d}" data-t="${t.id}" placeholder="Opening hours, ideas, rainy-day plan">${esc(t.dayNotes[d] || '')}</textarea></label></section>`;
 }
 const lnk = (u, i, l) => `<a class="link" href="${esc(u)}" target="_blank" rel="noopener">${ic(i)}${l}</a>`;
-const stop = (time, cls, act, x, title, sub, links) => `<div class="stop ${cls}"><span class="t">${time}</span><span class="dot"></span><div class="card">
+const stop = (time, cls, act, x, title, sub, links, n = '') => `<div class="stop ${cls}"><span class="t">${time}</span><span class="dot${n && ' n'}">${n}</span><div class="card">
   <button data-act="${act}" data-id="${x.id}"><b>${esc(title)}</b>${sub ? `<span class="muted small">${esc(sub)}</span>` : ''}</button>${links ? `<div class="acts">${links}</div>` : ''}</div></div>`;
-function itemCard(t, x) {
+function itemCard(t, x, n) {
   const map = C.mapUrl(x), web = C.webUrl(x), linked = t.todos.find(y => y.itemId === x.id);
   const stops = x.stops.map((s, i) => s || (i ? '' : 'Current location')).filter(Boolean);
   const sub = [x.type === 'route' ? stops.join(' → ') : x.place, linked && (linked.done ? 'Tickets booked' : 'Tickets not booked yet'),
     x.cost != null && cash(x.cost), x.notes].filter(Boolean).join(' • ');
-  return stop(x.time, x.type, 'edit-item', x, x.title, sub, (map ? lnk(map, x.type === 'route' ? 'road' : 'pin', x.type === 'route' ? 'Open in Google Maps' : 'Map') : '') + (web ? lnk(web, 'out', 'Website') : ''));
+  return stop(x.time, x.type, 'edit-item', x, x.title, sub, (map ? lnk(map, x.type === 'route' ? 'road' : 'pin', x.type === 'route' ? 'Open in Google Maps' : 'Map') : '') + (web ? lnk(web, 'out', 'Website') : ''), n);
 }
 
 function tripTodos(t) {
@@ -403,7 +407,7 @@ function itemSheet(t, x, type, preset = {}) {
   const x0 = isNew ? null : t.items.find(y => y.id === x.id);
 }
 
-const newTodo = p => ({ id: C.uid(), kind: 'other', title: '', from: '', to: '', due: '', done: false, link: '', ref: '', cost: null, notes: '', itemId: '', ...p });
+const newTodo = p => ({ id: C.uid(), kind: 'other', title: '', from: '', to: '', due: '', done: false, link: '', ref: '', place: '', cost: null, notes: '', itemId: '', ...p });
 const HINT = { stay: 'Hotel Fjordview', ticket: 'Train tickets, museum entry', transport: 'Rental car, ferry, flight', other: 'Buy travel insurance' };
 function todoSheet(t, x, preset) {
   const isNew = !x;
@@ -411,6 +415,7 @@ function todoSheet(t, x, preset) {
   openSheet(isNew ? 'New to-do' : 'Edit to-do', `
     ${opts('kind', [['stay', 'Stay'], ['ticket', 'Tickets'], ['transport', 'Transport'], ['other', 'Other']], v0.kind)}
     ${f('What', inp('title', v0.title))}
+    ${f('Address', inp('place', v0.place, 'placeholder="Address or hotel name and city, for the map"'))}
     <div class="two">${f('From', inp('from', v0.from, 'type="date"'))}${f('Until', inp('to', v0.to, 'type="date"'))}</div>
     ${f('Book or finish by', inp('due', v0.due, 'type="date"'))}${!isNew && v0.due && !v0.done ? `<div style="margin:-12px 0">${lnk(C.calendarUrl(v0, t), 'cal', 'Remind me in Google Calendar')}</div>` : ''}
     ${f('Cost (' + esc(state.currency) + ')', moneyInp('cost', v0.cost))}${f('Link', inp('link', v0.link, 'inputmode="url" placeholder="Booking or ticket page"'))}
@@ -427,7 +432,7 @@ function todoSheet(t, x, preset) {
       if (to < from) return bad('to', 'This is before the first day');
     }
     if (!linkOk(d.link, 'link')) return false;
-    const v = { kind: d.kind, title: d.title.trim(), from, to, due: d.due, cost: C.parseMoney(d.cost), link: C.safeUrl(d.link), ref: d.ref.trim(), notes: d.notes.trim(), done: !!d.done };
+    const v = { kind: d.kind, title: d.title.trim(), from, to, due: d.due, cost: C.parseMoney(d.cost), link: C.safeUrl(d.link), ref: d.ref.trim(), place: d.kind === 'stay' ? d.place.trim() : '', notes: d.notes.trim(), done: !!d.done };
     change(() => { if (isNew) t.todos.push({ ...v0, ...v }); else Object.assign(x, v); });
   }, { button: isNew ? 'Add to-do' : 'Save', del: isNew ? null : () => change(() => { t.todos = t.todos.filter(y => y !== x); }, 'To-do deleted'), ready: form => {
     const el = form.elements;
@@ -435,6 +440,7 @@ function todoSheet(t, x, preset) {
       const stay = el.kind.value === 'stay';
       el.from.previousElementSibling.textContent = stay ? 'Check-in' : 'From';
       el.to.previousElementSibling.textContent = stay ? 'Check-out' : 'Until';
+      el.place.parentElement.hidden = !stay;
       el.title.placeholder = HINT[el.kind.value];
     };
     sync();
@@ -450,9 +456,16 @@ function todoSheet(t, x, preset) {
 
 function settingsSheet() {
   openSheet('Settings', `${f('Currency', inp('currency', state.currency, 'maxlength="5"'))}
+    <div>${f('Google Maps key', inp('mapsKey', DayMap.key(), 'placeholder="Paste your key to see a map of each day" autocapitalize="off" spellcheck="false"'))}
+      <p class="muted small" style="margin-top:6px">With a key, the names of your places are sent to Google to find them on the map. The key stays on this phone and is not part of backup files.</p></div>
     <div class="menu" style="padding:0;margin:0 -10px"><button type="button" data-act="export">${ic('down')}Save a backup file</button><button type="button" data-act="import">${ic('copy')}Restore from a backup file</button></div>
     <p class="muted small">Your trips are stored only in this browser on this phone. Clearing Chrome's site data deletes them, so save a backup file now and then.</p>`,
-  d => change(() => { state.currency = d.currency.trim() || state.currency; }));
+  d => {
+    const key = d.mapsKey.trim();
+    if (key && !/^[\w-]{20,}$/.test(key)) return bad('mapsKey', 'This does not look like a Google Maps key');
+    DayMap.setKey(key);
+    change(() => { state.currency = d.currency.trim() || state.currency; });
+  });
 }
 
 function shareSheet() {

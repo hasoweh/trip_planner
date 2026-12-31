@@ -16,6 +16,23 @@ const server = http.createServer((q, r) => {
   });
 });
 
+/* Stands in for Google's script: knows every place except "Nowhere" */
+function fakeGoogle() {
+  const log = window.fake = { maps: 0, searches: [], markers: [], shown: null, fail: false };
+  class Marker { constructor(o) { Object.assign(this, o); log.markers.push(this); } setMap(m) { if (!m) log.markers = log.markers.filter(x => x !== this); } addListener(e, fn) { this.tap = fn; } }
+  const libs = {
+    maps: { Map: class { constructor(el) { log.maps++; el.textContent = 'map'; } fitBounds() {} setCenter() {} setZoom() {} }, InfoWindow: class { setContent(c) { log.shown = c.textContent; } open() {} close() {} } },
+    marker: { Marker }, core: { LatLngBounds: class { extend() {} } },
+    places: { Place: { searchByText: async q => {
+      log.searches.push(q);
+      if (log.fail) throw new Error('Places API (New) has not been used');
+      return { places: q.textQuery === 'Nowhere' ? [] : [{ viewport: 'area', location: { lat: () => 60, lng: () => 5 } }] };
+    } } } };
+  window.google = { maps: { SymbolPath: { CIRCLE: 0 }, importLibrary: async n => libs[n] } };
+  onMapsReady();
+}
+let scripts = 0;
+
 (async () => {
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const URL_ = `http://localhost:${server.address().port}/trip_planner/`;
@@ -26,6 +43,7 @@ const server = http.createServer((q, r) => {
   let failed = 0;
   p.on('pageerror', e => errors.push(e.message));
   p.on('console', m => m.type() === 'error' && errors.push(m.text()));
+  await ctx.route('https://maps.googleapis.com/**', r => { scripts++; return r.fulfill({ contentType: 'text/javascript', body: `(${fakeGoogle})()` }); });
   await p.clock.setFixedTime(new Date('2027-05-20T10:00:00'));
   await p.goto(URL_);
 
@@ -91,6 +109,45 @@ const server = http.createServer((q, r) => {
   const links = await p.$$eval('main a.link', a => a.map(x => x.href));
   ok(links.includes('https://www.google.com/maps/dir/?api=1&destination=Fl%C3%A5m&waypoints=Voss&travelmode=driving'), 'route opens in Google Maps');
   ok(links.some(l => l.includes('origin=Fisketorget')), 'day drive follows the time order');
+
+  ok(scripts === 0 && !(await p.$('#map')), 'nothing is sent to Google without a key');
+  await p.click('[data-map] [data-act=settings]');
+  await p.fill('[name=mapsKey]', 'oops');
+  await submit();
+  ok(await p.isVisible('#sheet[open]'), 'a wrong key is refused');
+  await p.fill('[name=mapsKey]', 'AIza-test-key-0123456789-0123456789');
+  await submit();
+  const labels = () => p.evaluate(() => fake.markers.map(m => m.label.text).join());
+  await p.waitForFunction(() => window.fake && fake.markers.length === 4);
+  ok(await labels() === '1,2,3a,3b', 'numbered pins in the order of the day');
+  ok((await p.$$eval('.dot', a => a.map(x => x.textContent).join())) === '1,2,3,', 'the plan shows the same numbers');
+  ok((await p.textContent('#map-note')).includes('Hotel Oleana'), 'a stay without an address is mentioned');
+  ok(await p.evaluate(() => fake.searches[0].textQuery === 'Western Norway' && fake.searches[1].locationBias === 'area'), 'places are looked for around the destination');
+  await p.evaluate(() => fake.markers[0].tap());
+  ok((await p.evaluate(() => fake.shown)).startsWith('1. Fish market lunch'), 'a pin tells what is planned there');
+  await p.evaluate(() => scrollTo(0, 0));
+  await shot('08a-map');
+  await p.click('.stop:last-child .card button');
+  await p.fill('[name=place]', 'Nowhere');
+  await submit();
+  await p.waitForFunction(() => /could not find: Nowhere/.test($('#map-note').textContent));
+  ok(await p.evaluate(() => fake.searches.length === 6 && fake.maps === 1), 'known places and the map itself are reused');
+  await p.click('.days a:nth-child(4)');
+  ok(!(await p.$('#map')), 'no map on a day without places');
+  await p.click('.days a:nth-child(1)');
+  await p.waitForSelector('#map .map');
+  ok(await labels() === '1,2,3a,3b' && await p.evaluate(() => fake.maps === 1), 'the map comes back');
+  await p.evaluate(() => { fake.fail = true; });
+  await p.click('.stop:last-child .card button');
+  await p.fill('[name=place]', 'Elsewhere');
+  await submit();
+  await p.waitForFunction(() => /has not been used/.test($('#map-note').textContent));
+  ok(!(await p.isVisible('#map')), 'a lookup error is explained');
+  await p.evaluate(() => { fake.fail = false; render(); });
+  await p.waitForFunction(() => fake.markers.length === 5);
+  await p.evaluate(() => gm_authFailure());
+  ok((await p.textContent('#map-note')).includes('did not accept'), 'a refused key is explained');
+  ok(!(await p.evaluate(() => JSON.stringify(state))).includes('AIza'), 'the key stays out of the trips and backups');
 
   await act('share-trip');
   await shot('08b-share-trip');
